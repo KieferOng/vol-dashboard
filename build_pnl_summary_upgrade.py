@@ -5,6 +5,8 @@ import yfinance as yf
 from scipy.stats import norm
 from datetime import datetime
 
+from split_utils import split_adjust
+
 ETF_UNIVERSE = ["SPY", "QQQ", "DIA", "IWM", "EFA", "VGK", "INDA", "FXI", "EWJ", "EWY", 
                 "EWZ", "EEM", "EWW", "IEF", "TLT", "LQD", "HYG", "USO", "XOM", "GLD", 
                 "SLV", "FCX", "URA", "UNG", "ADM", "MOS", "GDX", "SIL", "XLE", "XOP", 
@@ -74,7 +76,9 @@ def build_pnl_summary():
         P0_25_c = VectorizedOptions.bs_price(S0, K_call25, T_entry, r0, iv_call25, 'call')
         P0_25_p = VectorizedOptions.bs_price(S0, K_put25, T_entry, r0, iv_put25, 'put')
 
-        S1 = np.roll(S0, -1)
+        # Next-day spot on the same share basis as today's strikes, so splits don't look like crashes
+        adj_spot = split_adjust(df['Spot'])
+        S1 = S0 * np.roll(adj_spot.values, -1) / adj_spot.values
         r1 = np.roll(r0, -1)
         iv_atm_1 = np.roll(iv_atm, -1)
         iv_put25_1 = np.roll(iv_put25, -1)
@@ -98,7 +102,7 @@ def build_pnl_summary():
         strat_returns["Selling Daily 25d Put"] = (P0_25_p - P1_25_p) / S0
         strat_returns["Sell 25d Put, Buy 25d Call"] = strat_returns["Selling Daily 25d Put"] - strat_returns["Selling Daily 25d Call"]
         
-        strat_returns["Stock"] = df['Spot'].pct_change().shift(-1)
+        strat_returns["Stock"] = adj_spot.pct_change().shift(-1)
         
         strat_returns = strat_returns.iloc[:-1].fillna(0)
         

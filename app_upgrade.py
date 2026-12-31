@@ -6,6 +6,7 @@ from plotly.subplots import make_subplots
 import os
 from datetime import datetime
 from live_engine_v2 import build_all_tickers
+from split_utils import split_adjust
 
 st.set_page_config(page_title="Options Vol Dashboard", layout="wide", initial_sidebar_state="expanded")
 
@@ -100,9 +101,12 @@ def load_history(ticker):
 
 def refresh_data():
     with st.spinner("Pulling Live Massive API Data..."):
-        build_all_tickers()
-        st.cache_data.clear()
-        st.rerun()
+        updated = build_all_tickers()
+    if not updated:
+        st.warning("No live option prices right now (this is normal outside US market hours). Showing the last saved data.")
+        return
+    st.cache_data.clear()
+    st.rerun()
 
 df = load_data()
 
@@ -453,7 +457,7 @@ elif page_selection == "Options Dashboard":
         required_cols = ['Spot', 'IV30', '1M_25dC/ATM', '1M_25dP/ATM']
         if not h_df.empty and all(c in h_df.columns for c in required_cols) and len(h_df) > 20:
             
-            h_df['Return'] = h_df['Spot'].pct_change()
+            h_df['Return'] = split_adjust(h_df['Spot']).pct_change()
             h_df['RV20'] = h_df['Return'].rolling(20).std() * np.sqrt(252) * 100
             
             h_df['IV_RV_Ratio'] = h_df['IV30'] / h_df['RV20'].replace(0, np.nan)

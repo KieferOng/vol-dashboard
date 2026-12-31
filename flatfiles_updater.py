@@ -3,12 +3,12 @@ import gc
 import boto3
 import pandas as pd
 import numpy as np
-import yfinance as yf
-from datetime import datetime, timedelta
 from botocore.config import Config
 from scipy.stats import norm
 from scipy.optimize import brentq
 import warnings
+
+from updater_utils import get_dates_to_update, fetch_market_data, rate_on, download_day
 
 try:
     from dotenv import load_dotenv
@@ -60,60 +60,47 @@ class OptionsMath:
         d1 = (np.log(S / K) + (r + 0.5 * sigma ** 2) * T) / (sigma * np.sqrt(T))
         return norm.cdf(d1) if opt_type == 'call' else norm.cdf(d1) - 1.0
 
-def fetch_risk_free_rate() -> float:
-    try:
-        return yf.Ticker("^IRX").history(period="1d")['Close'].iloc[-1] / 100.0
-    except Exception: return 0.045
-
 def run_daily_updater():
     print("Initializing Daily OPRA Updater...")
-    
-    if not os.path.exists(OUTPUT_DIR):
-        os.makedirs(OUTPUT_DIR)
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+    dates, forced = get_dates_to_update(OUTPUT_DIR, ALL_TICKERS)
+    if not dates:
+        print("All recent trading days are already saved.")
+        return
+    print(f"Days to fill: {', '.join(d.strftime('%Y-%m-%d') for d in dates)}")
 
     session = boto3.Session(aws_access_key_id=S3_ID, aws_secret_access_key=S3_KEY)
     s3 = session.client('s3', endpoint_url=S3_ENDPOINT, config=Config(signature_version='s3v4'))
-    
-    today = pd.Timestamp.today().normalize()
-    override = os.getenv("TARGET_DATE")
-    target_date = pd.Timestamp(override) if override else today - pd.tseries.offsets.BDay(1)
-    date_str = target_date.strftime('%Y-%m-%d')
-    
-    print(f"Targeting Previous Trading Day: {date_str}")
-    
-    spot_df = yf.download(ALL_TICKERS, start=(target_date - timedelta(days=5)).strftime('%Y-%m-%d'), end=(today + timedelta(days=1)).strftime('%Y-%m-%d'))['Close']
-    if isinstance(spot_df.index, pd.DatetimeIndex):
-        spot_df.index = spot_df.index.tz_localize(None).normalize()
-    rfr = fetch_risk_free_rate()
+    spot_df, rates = fetch_market_data(ALL_TICKERS, dates)
 
-    object_key = f"us_options_opra/day_aggs_v1/{target_date.year}/{target_date.month:02d}/{date_str}.csv.gz"
-    
-    try:
-        s3.download_file(S3_BUCKET, object_key, TEMP_FILE)
-        print("Download successful. Processing...")
-    except Exception as e:
-        print(f"Failed to download S3 file for {date_str}. It may be a market holiday, or the file is not yet available. Error: {e}")
+    for target_date in dates:
+        if download_day(s3, S3_BUCKET, target_date, TEMP_FILE, target_date in spot_df.index):
+            try:
+                update_day(target_date, spot_df, rate_on(rates, target_date), forced)
+            finally:
+                if os.path.exists(TEMP_FILE): os.remove(TEMP_FILE)
+
+def update_day(target_date, spot_df, rfr, forced):
+    date_str = target_date.strftime('%Y-%m-%d')
+    if target_date not in spot_df.index:
+        print(f"::warning::No Yahoo closes for {date_str} yet; later runs will retry it")
         return
 
     filtered_chunks = []
-    try:
-        for chunk in pd.read_csv(TEMP_FILE, chunksize=250000, compression='gzip'):
-            chunk['underlying'] = chunk['ticker'].str.replace('O:', '', regex=False).str[:-15].str.strip()
-            valid_universe = chunk[chunk['underlying'].isin(ALL_TICKERS)].copy()
-            
-            if not valid_universe.empty:
-                s = valid_universe['ticker'].str.replace('O:', '', regex=False)
-                valid_universe['expiry'] = pd.to_datetime(s.str[-15:-9], format='%y%m%d')
-                valid_universe['type'] = s.str[-9].str.lower().map({'c': 'call', 'p': 'put'})
-                valid_universe['strike'] = s.str[-8:].astype(float) / 1000.0
-                filtered_chunks.append(valid_universe)
-    except Exception as e:
-        print(f"CSV Processing Error: {e}")
-        return
+    for chunk in pd.read_csv(TEMP_FILE, chunksize=250000, compression='gzip'):
+        chunk['underlying'] = chunk['ticker'].str.replace('O:', '', regex=False).str[:-15].str.strip()
+        valid_universe = chunk[chunk['underlying'].isin(ALL_TICKERS)].copy()
+        
+        if not valid_universe.empty:
+            s = valid_universe['ticker'].str.replace('O:', '', regex=False)
+            valid_universe['expiry'] = pd.to_datetime(s.str[-15:-9], format='%y%m%d')
+            valid_universe['type'] = s.str[-9].str.lower().map({'c': 'call', 'p': 'put'})
+            valid_universe['strike'] = s.str[-8:].astype(float) / 1000.0
+            filtered_chunks.append(valid_universe)
 
     if not filtered_chunks:
         print("No relevant ETF data found.")
-        if os.path.exists(TEMP_FILE): os.remove(TEMP_FILE)
         return
 
     daily_df = pd.concat(filtered_chunks, ignore_index=True)
@@ -123,14 +110,13 @@ def run_daily_updater():
     saved_count = 0
     
     for ticker in ALL_TICKERS:
-        try:
-            if target_date in spot_df.index:
-                spot = spot_df.loc[target_date, ticker]
-            else:
-                spot = spot_df[ticker].asof(target_date)
-            
-            if pd.isna(spot) or spot <= 0: continue
-        except Exception: continue 
+        filename = f"{OUTPUT_DIR}/{ticker.lower()}.csv"
+        existing_df = pd.read_csv(filename) if os.path.exists(filename) else pd.DataFrame()
+        if not forced and not existing_df.empty and date_str in existing_df['date'].values: continue
+
+        if ticker not in spot_df.columns: continue
+        spot = float(spot_df.loc[target_date, ticker])
+        if pd.isna(spot) or spot <= 0: continue
         
         t_df = daily_df[daily_df['underlying'] == ticker].copy()
         if t_df.empty: continue
@@ -166,15 +152,12 @@ def run_daily_updater():
             "Skew_1M_25D": skew
         }])
         
-        filename = f"{OUTPUT_DIR}/{ticker.lower()}.csv"
-        existing_df = pd.read_csv(filename) if os.path.exists(filename) else pd.DataFrame()
         combined = pd.concat([existing_df, new_row], ignore_index=True)
         combined = combined.drop_duplicates(subset=['date'], keep='last').sort_values('date').tail(45)
         combined.to_csv(filename, index=False)
         saved_count += 1
 
     print(f"✅ Daily Update Complete. Updated {saved_count} tickers.")
-    if os.path.exists(TEMP_FILE): os.remove(TEMP_FILE)
 
 if __name__ == "__main__":
     run_daily_updater()

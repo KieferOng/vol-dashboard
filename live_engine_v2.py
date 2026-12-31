@@ -330,10 +330,17 @@ def build_all_tickers():
     df['Sort_Index'] = df['Ticker'].map(ticker_order_map)
     df = df.sort_values('Sort_Index').drop(columns=['Sort_Index'])
     
+    # Outside trading hours the option snapshots carry no prices, so keep the last good feed
+    priced = int(df['IV30'].notna().sum()) if 'IV30' in df.columns else 0
+    if priced < len(ALL_TICKERS) / 2:
+        print(f"Only {priced} of {len(ALL_TICKERS)} tickers have option prices. Keeping the previous feed.")
+        return False
+
     df.to_csv("live_dashboard_feed_fast.csv", index=False)
     
     elapsed = time.time() - start_time
     print(f"\n✅ Success! Master feed saved to live_dashboard_feed_fast.csv in {elapsed:.1f} seconds.")
+    return True
 
 if __name__ == "__main__":
     build_all_tickers()

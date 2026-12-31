@@ -2,11 +2,12 @@ name: Daily History & Backtest
 
 on:
   schedule:
-    - cron: '0 12 * * *'
+    # The previous day's options file is published around 13:20 UTC
+    - cron: '0 14 * * *'
   workflow_dispatch:
     inputs:
       target_date:
-        description: 'Backfill a missed trading day (YYYY-MM-DD). Leave blank for the previous business day.'
+        description: 'Backfill a missed trading day (YYYY-MM-DD). Leave blank to fill any gaps in the last 10 business days.'
         required: false
         default: ''
 
