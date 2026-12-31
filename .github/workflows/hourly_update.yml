@@ -18,6 +18,8 @@ jobs:
     - uses: actions/checkout@v4
       with:
         fetch-depth: 0
+        # Use the branch tip, so re-running an old run doesn't start from a stale commit
+        ref: ${{ github.ref_name }}
 
     - uses: actions/setup-python@v5
       with:
@@ -40,5 +42,14 @@ jobs:
         git config --global user.name 'GitHub Action Bot'
         git config --global user.email 'action@github.com'
         git add live_spread_execution.csv
-        git diff --quiet && git diff --staged --quiet || git commit -m "Hourly Spreads Update"
-        git push
+        git diff --staged --quiet || git commit -m "Hourly Spreads Update"
+        # The daily and hourly jobs both push here, so sync with the remote and retry
+        for attempt in 1 2 3 4 5; do
+          if git pull --rebase --autostash origin "$GITHUB_REF_NAME" && git push; then
+            exit 0
+          fi
+          git rebase --abort 2>/dev/null || true
+          sleep 5
+        done
+        echo "::error::Could not push after 5 attempts"
+        exit 1

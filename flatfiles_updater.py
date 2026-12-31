@@ -75,7 +75,8 @@ def run_daily_updater():
     s3 = session.client('s3', endpoint_url=S3_ENDPOINT, config=Config(signature_version='s3v4'))
     
     today = pd.Timestamp.today().normalize()
-    target_date = today - pd.tseries.offsets.BDay(1)
+    override = os.getenv("TARGET_DATE")
+    target_date = pd.Timestamp(override) if override else today - pd.tseries.offsets.BDay(1)
     date_str = target_date.strftime('%Y-%m-%d')
     
     print(f"Targeting Previous Trading Day: {date_str}")
