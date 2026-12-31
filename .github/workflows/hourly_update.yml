@@ -28,7 +28,7 @@ jobs:
     - name: Install Dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install pandas numpy yfinance scipy python-dotenv requests
+        pip install pandas numpy yfinance scipy python-dotenv requests streamlit
 
     - name: Run Intraday Spread Scanner
       env:
@@ -37,11 +37,21 @@ jobs:
         echo "=== Scanning Live Spreads ==="
         python build_spreads_upgrade.py
 
+    - name: Refresh Live Dashboard Feed
+      # Independent of the spread scan: a failure in one doesn't block the other
+      if: ${{ !cancelled() }}
+      env:
+        MASSIVE_API_KEY: ${{ secrets.MASSIVE_API_KEY }}
+      run: |
+        echo "=== Refreshing Live Feed ==="
+        python live_engine_v2.py
+
     - name: Commit Hourly Spreads
+      if: ${{ !cancelled() }}
       run: |
         git config --global user.name 'GitHub Action Bot'
         git config --global user.email 'action@github.com'
-        git add live_spread_execution.csv
+        git add live_spread_execution.csv live_dashboard_feed_fast.csv
         git diff --staged --quiet || git commit -m "Hourly Spreads Update"
         # The daily and hourly jobs both push here, so sync with the remote and retry
         for attempt in 1 2 3 4 5; do

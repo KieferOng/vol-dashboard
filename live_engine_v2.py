@@ -15,7 +15,8 @@ import streamlit as st
 warnings.simplefilter(action='ignore', category=FutureWarning)
 
 load_dotenv()
-MASSIVE_API_KEY = st.secrets["MASSIVE_API_KEY"]
+# Environment variable for the scheduled GitHub job and local .env, Streamlit secrets for the hosted app
+MASSIVE_API_KEY = os.getenv("MASSIVE_API_KEY") or st.secrets["MASSIVE_API_KEY"]
 
 ETF_UNIVERSE = {
     "INDICES": ["SPY", "QQQ", "DIA", "IWM", "EFA", "VGK", "INDA", "FXI", "EWJ", "EWY", "EWZ", "EEM", "EWW"],
